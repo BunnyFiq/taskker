@@ -1,0 +1,80 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+};
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  try {
+    const supabaseAdmin = createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
+    );
+
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader) {
+      return new Response(
+        JSON.stringify({ error: "unauthenticated", message: "Please login first." }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const jwt = authHeader.replace("Bearer ", "");
+    const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(jwt);
+
+    if (userError || !userData.user) {
+      return new Response(
+        JSON.stringify({ error: "unauthenticated", message: "Invalid session." }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const uid = userData.user.id;
+    const body = await req.json();
+    const taskId = body?.taskId;
+
+    if (typeof taskId !== "string" || !taskId.trim()) {
+      return new Response(
+        JSON.stringify({ error: "invalid-argument", message: "Invalid task ID." }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const { data: existing, error: fetchError } = await supabaseAdmin
+      .from("tasks")
+      .select("*")
+      .eq("id", taskId)
+      .single();
+
+    if (fetchError || !existing || existing.user_id !== uid) {
+      return new Response(
+        JSON.stringify({ error: "not-found", message: "Task not found." }),
+        { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const newStatus = !existing.completed;
+    const { error: updateError } = await supabaseAdmin
+      .from("tasks")
+      .update({ completed: newStatus })
+      .eq("id", taskId);
+
+    if (updateError) throw updateError;
+
+    return new Response(
+      JSON.stringify({ success: true, completed: newStatus }),
+      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Unknown error occurred";
+    return new Response(
+      JSON.stringify({ error: "internal", message }),
+      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+});
